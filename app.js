@@ -14,7 +14,7 @@ const CONDITIONS = [
   ["Surdo", "#9dabb8"], ["Surpreendido", "#dfbb82"], ["Vulnerável", "#e0967f"]
 ];
 function newMap(name) {
-  return { id: uid(), name, image: null, width: 1600, height: 1000, grid: { enabled: false, size: 70 } };
+  return { id: uid(), name, image: null, width: 1600, height: 1000, grid: { enabled: false, size: 70 }, isDark: false, wallAuto: true, wallSensitivity: 50, wallEdits: [] };
 }
 function newSession(name) {
   const map = newMap("Mapa 1");
@@ -36,12 +36,52 @@ let saveTimer;
 let saveVersion = 0;
 let toastTimer;
 let initiativeDrag = null;
+const THEME_KEY = "entre-mundos-theme";
+const THEMES = {
+  blue: { accent: "#78a9ff", soft: "#a8c7ff", active: "#1c2a40" },
+  violet: { accent: "#b59cff", soft: "#d1c3ff", active: "#2d2743" },
+  green: { accent: "#78c59c", soft: "#acdabc", active: "#20372b" },
+  amber: { accent: "#e7b86d", soft: "#f1cf96", active: "#3a3020" },
+  rose: { accent: "#e79aad", soft: "#f2bdc8", active: "#402731" },
+  cyan: { accent: "#70d0d6", soft: "#a5e3e6", active: "#20383b" }
+};
 const viewport = $("#viewport");
 const world = $("#world");
 const menu = $("#context-menu");
+const darknessCanvas = $("#world-darkness");
+const wallsCanvas = $("#world-walls");
+let lightingFrame = null;
+let normalCache = null;
+let wallMaskCache = null;
+const visibilityCache = new WeakMap();
+let wallTool = "add";
+let wallStroke = null;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+}
+function applyTheme(themeName) {
+  const theme = THEMES[themeName] || THEMES.blue;
+  document.documentElement.style.setProperty("--accent", theme.accent);
+  document.documentElement.style.setProperty("--accent-soft", theme.soft);
+  document.documentElement.style.setProperty("--accent-active", theme.active);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#0b0d10");
+  document.querySelectorAll(".theme-color").forEach((button) => {
+    const selected = button.dataset.theme === (THEMES[themeName] ? themeName : "blue");
+    button.classList.toggle("selected", selected);
+    button.setAttribute("aria-checked", String(selected));
+  });
+  document.querySelectorAll(".initiative-item.active-turn").forEach((item) => {
+    item.style.background = theme.active;
+  });
+  return THEMES[themeName] ? themeName : "blue";
+}
+function loadTheme() {
+  try {
+    return applyTheme(localStorage.getItem(THEME_KEY));
+  } catch {
+    return applyTheme("blue");
+  }
 }
 function uid() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -136,6 +176,282 @@ function zoomCenter(factor) {
   const rect = viewport.getBoundingClientRect();
   zoomAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
 }
+function lightReaches(player, x, y, gridSize) {
+  const dx = x - player.x;
+  const dy = y - player.y;
+  const distance = Math.hypot(dx, dy);
+  const light = player.light || "none";
+  if (distance <= gridSize * (light === "torch" ? 6 : 3)) return true;
+  if (light !== "flashlight" || distance > gridSize * 6) return false;
+  const direction = player.facing ?? -Math.PI / 2;
+  return (dx * Math.cos(direction) + dy * Math.sin(direction)) / distance >= Math.SQRT1_2;
+}
+function buildNormalMap(map, width, height) {
+  if (!map.image) { normalCache = null; return null; }
+  if (normalCache && normalCache.image === map.image && normalCache.width === width && normalCache.height === height) return normalCache;
+  const cache = { image: map.image, width, height, normals: null, failed: false };
+  normalCache = cache;
+  const image = new Image();
+  image.onload = () => {
+    try {
+      const source = document.createElement("canvas");
+      source.width = width;
+      source.height = height;
+      const context = source.getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0, width, height);
+      const pixels = context.getImageData(0, 0, width, height).data;
+      const heights = new Float32Array(width * height);
+      const normals = new Float32Array(width * height * 3);
+      for (let i = 0; i < heights.length; i++) {
+        const j = i * 4;
+        heights[i] = (pixels[j] * 0.299 + pixels[j + 1] * 0.587 + pixels[j + 2] * 0.114) / 255;
+      }
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = y * width + x;
+          const nx = (heights[y * width + Math.max(0, x - 1)] - heights[y * width + Math.min(width - 1, x + 1)]) * 2;
+          const ny = (heights[Math.max(0, y - 1) * width + x] - heights[Math.min(height - 1, y + 1) * width + x]) * 2;
+          const length = Math.hypot(nx, ny, 1);
+          normals[i * 3] = nx / length;
+          normals[i * 3 + 1] = ny / length;
+          normals[i * 3 + 2] = 1 / length;
+        }
+      }
+      cache.normals = normals;
+      if (normalCache === cache) { wallMaskCache = null; scheduleLighting(); }
+    } catch (error) {
+      console.error("Erro ao gerar normal map:", error);
+      cache.failed = true;
+      if (normalCache === cache) {
+        notify("Não foi possível detectar as paredes. Desative a detecção automática ou troque a imagem.");
+        scheduleLighting();
+      }
+    }
+  };
+  image.onerror = () => {
+    console.error("Não foi possível carregar a imagem para gerar o normal map.");
+    cache.failed = true;
+    if (normalCache === cache) {
+      notify("Não foi possível detectar as paredes. Desative a detecção automática ou troque a imagem.");
+      scheduleLighting();
+    }
+  };
+  image.src = map.image;
+  return cache;
+}
+function buildWallMask(map, width, height, normal) {
+  if (wallMaskCache && wallMaskCache.map === map && wallMaskCache.width === width && wallMaskCache.height === height && wallMaskCache.normals === normal?.normals) return wallMaskCache;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const pixels = context.createImageData(width, height);
+  if (map.wallAuto !== false && normal?.normals) {
+    const threshold = 0.1 + (100 - (map.wallSensitivity ?? 50)) * 0.004;
+    for (let i = 0; i < width * height; i++) {
+      const nx = normal.normals[i * 3];
+      const ny = normal.normals[i * 3 + 1];
+      if (Math.hypot(nx, ny) >= threshold) pixels.data[i * 4 + 3] = 255;
+    }
+  }
+  context.putImageData(pixels, 0, 0);
+  context.setTransform(width / map.width, 0, 0, height / map.height, 0, 0);
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  context.strokeStyle = "#fff";
+  context.fillStyle = "#fff";
+  for (const edit of map.wallEdits || []) {
+    context.globalCompositeOperation = edit.mode === "erase" ? "destination-out" : "source-over";
+    context.lineWidth = edit.radius * 2;
+    context.beginPath();
+    context.moveTo(edit.points[0].x, edit.points[0].y);
+    for (let i = 1; i < edit.points.length; i++) context.lineTo(edit.points[i].x, edit.points[i].y);
+    context.stroke();
+    if (edit.points.length === 1) {
+      context.beginPath();
+      context.arc(edit.points[0].x, edit.points[0].y, edit.radius, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+  const data = context.getImageData(0, 0, width, height).data;
+  const walls = new Uint8Array(width * height);
+  let count = 0;
+  for (let i = 0; i < walls.length; i++) {
+    if (data[i * 4 + 3] >= 128) { walls[i] = 1; count++; }
+  }
+  wallMaskCache = { map, width, height, normals: normal?.normals, walls, count };
+  return wallMaskCache;
+}
+function visibleCells(walls, width, height, centerX, centerY, radius) {
+  const visible = new Uint8Array(width * height);
+  visible[centerY * width + centerX] = 1;
+  const octants = [
+    (d, c) => [c, -d], (d, c) => [d, -c],
+    (d, c) => [d, c], (d, c) => [c, d],
+    (d, c) => [-c, d], (d, c) => [-d, c],
+    (d, c) => [-d, -c], (d, c) => [-c, -d]
+  ];
+  for (const transform of octants) {
+    let open = [[0, 1]];
+    const [stepX, stepY] = transform(1, 0);
+    const edge = stepX > 0 ? width - 1 - centerX : stepX < 0 ? centerX : stepY > 0 ? height - 1 - centerY : centerY;
+    for (let depth = 1; depth <= Math.min(radius, edge) && open.length; depth++) {
+      const blocked = [];
+      for (let column = 0; column <= depth; column++) {
+        const [dx, dy] = transform(depth, column);
+        const x = centerX + dx;
+        const y = centerY + dy;
+        if (x < 0 || x >= width || y < 0 || y >= height) continue;
+        const start = Math.max(0, (column - 0.5) / (depth + 0.5));
+        const end = Math.min(1, (column + 0.5) / (depth - 0.5));
+        if (!open.some(([a, b]) => end > a && start < b)) continue;
+        const index = y * width + x;
+        visible[index] = 1;
+        if (walls[index]) blocked.push([start, end]);
+      }
+      if (!blocked.length) continue;
+      blocked.sort((a, b) => a[0] - b[0]);
+      const next = [];
+      for (const [start, end] of open) {
+        let cursor = start;
+        for (const [a, b] of blocked) {
+          if (b <= cursor || a >= end) continue;
+          if (a > cursor) next.push([cursor, Math.min(a, end)]);
+          cursor = Math.max(cursor, b);
+          if (cursor >= end) break;
+        }
+        if (cursor < end) next.push([cursor, end]);
+      }
+      open = next;
+    }
+  }
+  return visible;
+}
+function drawWallPreview(mask) {
+  wallsCanvas.width = mask.width;
+  wallsCanvas.height = mask.height;
+  const context = wallsCanvas.getContext("2d");
+  const image = context.createImageData(mask.width, mask.height);
+  for (let i = 0; i < mask.walls.length; i++) {
+    if (!mask.walls[i]) continue;
+    image.data[i * 4] = 255;
+    image.data[i * 4 + 1] = 65;
+    image.data[i * 4 + 2] = 65;
+    image.data[i * 4 + 3] = 150;
+  }
+  context.putImageData(image, 0, 0);
+}
+function scheduleLighting() {
+  if (lightingFrame !== null) return;
+  lightingFrame = requestAnimationFrame(() => {
+    lightingFrame = null;
+    renderLighting();
+  });
+}
+function renderLighting() {
+  const map = currentMap();
+  const dark = Boolean(map.isDark);
+  const editing = !$("#wall-panel").hidden;
+  darknessCanvas.hidden = !dark;
+  wallsCanvas.hidden = !editing;
+  const lights = dark ? state.players.filter((player) => player.mapId === map.id && player.type === "player") : [];
+  if (!dark && !editing) {
+    for (const token of $("#tokens-layer").children) token.hidden = false;
+    return;
+  }
+  const scale = Math.min(1, 512 / Math.max(map.width, map.height));
+  const width = Math.max(1, Math.round(map.width * scale));
+  const height = Math.max(1, Math.round(map.height * scale));
+  if (darknessCanvas.width !== width || darknessCanvas.height !== height) {
+    darknessCanvas.width = width;
+    darknessCanvas.height = height;
+  }
+  const normal = buildNormalMap(map, width, height);
+  const context = darknessCanvas.getContext("2d");
+  const overlay = context.createImageData(width, height);
+  for (let i = 3; i < overlay.data.length; i += 4) overlay.data[i] = 235;
+  if (map.image && map.wallAuto !== false && !normal?.normals) {
+    for (const token of $("#tokens-layer").children) {
+      const player = state.players.find((entry) => entry.id === token.dataset.id);
+      token.hidden = Boolean(dark && player && player.type !== "player");
+    }
+    if (dark) context.putImageData(overlay, 0, 0);
+    if (editing) {
+      wallsCanvas.width = width;
+      wallsCanvas.height = height;
+      $("#wall-status").textContent = normal?.failed ? "Falha na detecção automática." : "Detectando paredes...";
+    }
+    return;
+  }
+  const mask = buildWallMask(map, width, height, normal);
+  if (editing) {
+    drawWallPreview(mask);
+    $("#wall-status").textContent = "Paredes marcadas em vermelho.";
+  }
+  const normals = normal?.normals;
+  const scaleX = width / map.width;
+  const scaleY = height / map.height;
+  const sources = lights.map((light) => {
+    const reach = map.grid.size * (light.light === "none" || !light.light ? 3 : 6);
+    const centerX = Math.max(0, Math.min(width - 1, Math.floor(light.x * scaleX)));
+    const centerY = Math.max(0, Math.min(height - 1, Math.floor(light.y * scaleY)));
+    const radius = Math.min(Math.max(width, height), Math.ceil(reach * Math.max(scaleX, scaleY)) + 1);
+    if (!mask.count) return { light, visible: null };
+    let cached = visibilityCache.get(light);
+    if (!cached || cached.mask !== mask || cached.x !== centerX || cached.y !== centerY || cached.radius !== radius) {
+      cached = { mask, x: centerX, y: centerY, radius, visible: visibleCells(mask.walls, width, height, centerX, centerY, radius) };
+      visibilityCache.set(light, cached);
+    }
+    return { light, visible: cached.visible };
+  });
+  for (const token of $("#tokens-layer").children) {
+    const player = state.players.find((entry) => entry.id === token.dataset.id);
+    if (!dark || !player || player.type === "player") { token.hidden = false; continue; }
+    const x = Math.floor(player.x * scaleX);
+    const y = Math.floor(player.y * scaleY);
+    token.hidden = x < 0 || x >= width || y < 0 || y >= height || !sources.some(({ light, visible }) => lightReaches(light, player.x, player.y, map.grid.size) && (!visible || visible[y * width + x]));
+  }
+  if (!dark) return;
+  for (const { light, visible } of sources) {
+    const shortRadius = map.grid.size * 3;
+    const longRadius = map.grid.size * 6;
+    const reach = light.light === "none" || !light.light ? shortRadius : longRadius;
+    const direction = light.facing ?? -Math.PI / 2;
+    const facingX = Math.cos(direction);
+    const facingY = Math.sin(direction);
+    const minX = Math.max(0, Math.floor((light.x - reach) * scaleX));
+    const maxX = Math.min(width - 1, Math.ceil((light.x + reach) * scaleX));
+    const minY = Math.max(0, Math.floor((light.y - reach) * scaleY));
+    const maxY = Math.min(height - 1, Math.ceil((light.y + reach) * scaleY));
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (visible && !visible[y * width + x]) continue;
+        const worldX = (x + 0.5) / scaleX;
+        const worldY = (y + 0.5) / scaleY;
+        const dx = light.x - worldX;
+        const dy = light.y - worldY;
+        const distanceSquared = dx * dx + dy * dy;
+        const forward = -dx * facingX - dy * facingY;
+        const inCone = light.light === "flashlight" && forward >= 0 && forward * forward >= distanceSquared / 2;
+        const radius = light.light === "torch" || inCone ? longRadius : shortRadius;
+        if (distanceSquared > radius * radius) continue;
+        const distance = Math.sqrt(distanceSquared);
+        const fade = Math.min(1, Math.max(0, (radius - distance) / (map.grid.size * 0.5)));
+        let relief = 1;
+        if (normals) {
+          const i = (y * width + x) * 3;
+          const z = map.grid.size * 3;
+          const dot = (normals[i] * dx + normals[i + 1] * dy + normals[i + 2] * z) / Math.hypot(dx, dy, z);
+          relief = 0.65 + 0.35 * Math.max(0, dot);
+        }
+        const alpha = Math.round(235 * (1 - 0.86 * fade * relief));
+        const index = (y * width + x) * 4 + 3;
+        overlay.data[index] = Math.min(overlay.data[index], alpha);
+      }
+    }
+  }
+  context.putImageData(overlay, 0, 0);
+}
 function renderMap() {
   const map = currentMap();
   world.style.width = `${map.width}px`;
@@ -146,9 +462,12 @@ function renderMap() {
   $("#world-grid").style.backgroundSize = `${map.grid.size}px ${map.grid.size}px`;
   $("#toggle-grid").classList.toggle("active", map.grid.enabled);
   $("#toggle-grid").setAttribute("aria-pressed", String(map.grid.enabled));
+  $("#toggle-darkness").classList.toggle("active", Boolean(map.isDark));
+  $("#toggle-darkness").setAttribute("aria-pressed", String(Boolean(map.isDark)));
   $("#map-title").textContent = map.name;
   $("#session-name").textContent = state.name;
   $("#empty-state").hidden = Boolean(map.image || state.players.some((player) => player.mapId === map.id));
+  scheduleLighting();
 }
 function renderPlayers() {
   const layer = $("#tokens-layer");
@@ -158,15 +477,18 @@ function renderPlayers() {
   $("#empty-state").hidden = Boolean(map.image || players.length);
   for (const player of players) {
     const token = document.createElement("div");
-    token.className = "token";
+    token.className = `token${player.isDead ? " dead" : ""}`;
+    token.hidden = Boolean(map.isDark && player.type !== "player");
     token.dataset.id = player.id;
     token.style.left = `${player.x}px`;
     token.style.top = `${player.y}px`;
     token.tabIndex = 0;
     token.setAttribute("role", "button");
-    token.setAttribute("aria-label", `${player.name}. Pressione Enter para editar, ocultar ou gerenciar condições.`);
+    const lightDescription = player.type === "player" && player.light === "torch" ? ", com tocha" : player.type === "player" && player.light === "flashlight" ? ", com lanterna" : "";
+    token.setAttribute("aria-label", `${player.name}${player.isDead ? ", morto" : ""}${lightDescription}. Pressione Enter para editar, ocultar ou gerenciar condições.`);
     const avatar = player.image ? `<img src="${player.image}" alt="">` : player.type === "enemy" ? svg("skull") : `<span class="token-placeholder${player.type === "npc" ? " npc" : ""}">${player.type === "npc" ? "NPC" : escapeHtml(player.name.charAt(0).toUpperCase())}</span>`;
-    token.innerHTML = `${avatar}<span class="token-name">${escapeHtml(player.name)}</span>`;
+    const lightLabel = player.type === "player" && player.light === "torch" ? "TOCHA" : player.type === "player" && player.light === "flashlight" ? "LANTERNA" : "";
+    token.innerHTML = `${avatar}${player.isDead ? '<span class="token-dead-label" aria-hidden="true">DEAD</span>' : ""}${lightLabel ? `<span class="token-light-label">${lightLabel}</span>` : ""}<span class="token-name">${escapeHtml(player.name)}</span>`;
     if (player.conditions.length) {
       const size = 94 + (player.conditions.length - 1) * 24;
       const center = size / 2;
@@ -180,6 +502,7 @@ function renderPlayers() {
     }
     layer.append(token);
   }
+  scheduleLighting();
 }
 function avatarFor(item) {
   const player = state.players.find((entry) => entry.id === item.playerId);
@@ -208,7 +531,9 @@ function renderInitiative() {
   }
 }
 function showMenu(player, x, y) {
-  menu.innerHTML = `<div class="menu-heading">${escapeHtml(player.name)}</div><div class="menu-actions"><button type="button" class="menu-edit">Editar</button><button type="button" class="menu-hide">Ocultar token</button></div><p class="menu-subtitle">Selecione as condições do personagem.</p><div class="condition-list">${CONDITIONS.map(([name, color]) => `<label class="condition-option"><input type="checkbox" value="${escapeHtml(name)}" ${player.conditions.includes(name) ? "checked" : ""}><span class="condition-dot" style="background:${color}"></span>${escapeHtml(name)}</label>`).join("")}</div><button class="menu-delete">${svg("trash")} Excluir participante da sessão</button>`;
+  const light = player.light || "none";
+  const lightControl = player.type === "player" ? `<label class="menu-light-label" for="menu-light">Fonte de luz</label><select class="menu-light" id="menu-light"><option value="none"${light === "none" ? " selected" : ""}>Nenhuma</option><option value="torch"${light === "torch" ? " selected" : ""}>Tocha</option><option value="flashlight"${light === "flashlight" ? " selected" : ""}>Lanterna</option></select>` : "";
+  menu.innerHTML = `<div class="menu-heading">${escapeHtml(player.name)}</div><div class="menu-actions"><button type="button" class="menu-edit">Editar</button><button type="button" class="menu-hide">Ocultar token</button></div><div class="menu-actions"><button type="button" class="menu-dead" aria-pressed="${Boolean(player.isDead)}">Morto</button></div>${lightControl}<p class="menu-subtitle">Selecione as condições do personagem.</p><div class="condition-list">${CONDITIONS.map(([name, color]) => `<label class="condition-option"><input type="checkbox" value="${escapeHtml(name)}" ${player.conditions.includes(name) ? "checked" : ""}><span class="condition-dot" style="background:${color}"></span>${escapeHtml(name)}</label>`).join("")}</div><button class="menu-delete">${svg("trash")} Excluir participante da sessão</button>`;
   menu.dataset.id = player.id;
   menu.hidden = false;
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`;
@@ -233,6 +558,7 @@ function availablePosition(map, x, y, ignoredId) {
 function movePlayerToMap(player, map) {
   const position = availablePosition(map, map.width / 2, map.height / 2, player.id);
   player.mapId = map.id;
+  delete player.hiddenMapId;
   player.x = position.x;
   player.y = position.y;
 }
@@ -254,6 +580,7 @@ function removeFromInitiative(playerId) {
   state.initiative = remaining;
 }
 function hideParticipant(player) {
+  if (player.mapId !== null) player.hiddenMapId = player.mapId;
   player.mapId = null;
   removeFromInitiative(player.id);
   renderPlayers();
@@ -265,7 +592,7 @@ function addPlayer(name, image, type) {
   const rect = viewport.getBoundingClientRect();
   const map = currentMap();
   const position = availablePosition(map, (rect.width / 2 - view.x) / view.scale, (rect.height / 2 - view.y) / view.scale);
-  const player = { id: uid(), name, image, type, mapId: map.id, x: position.x, y: position.y, conditions: [] };
+  const player = { id: uid(), name, image, type, mapId: map.id, x: position.x, y: position.y, conditions: [], isDead: false };
   state.players.push(player);
   ensureInitiative(player);
   renderPlayers();
@@ -302,9 +629,33 @@ function closeQuickMaps() {
   $("#open-maps").setAttribute("aria-expanded", "false");
   $("#open-maps").classList.remove("active");
 }
+function closeQuickHidden() {
+  $("#quick-hidden").hidden = true;
+  $("#open-hidden").setAttribute("aria-expanded", "false");
+  $("#open-hidden").classList.remove("active");
+}
+function closeWallPanel() {
+  if ($("#wall-panel").hidden) return;
+  if (pointerAction?.type === "walls") {
+    pointerAction = null;
+    wallStroke = null;
+    scheduleSave();
+  }
+  $("#wall-panel").hidden = true;
+  $("#open-walls").setAttribute("aria-expanded", "false");
+  $("#open-walls").classList.remove("active");
+  viewport.classList.remove("editing-walls");
+  scheduleLighting();
+}
+function renderQuickHidden() {
+  const hidden = state.players.filter((player) => player.mapId === null && !state.initiative.some((item) => item.playerId === player.id));
+  $("#quick-hidden").innerHTML = `<div class="quick-maps-heading">TOKENS OCULTOS</div>${hidden.length ? hidden.map((player) => `<button type="button" class="quick-map-option" data-player-id="${player.id}">${svg("hidden")}<span>${escapeHtml(Array.from(player.name).slice(0, 2).join(""))}...</span></button>`).join("") : '<p class="quick-hidden-empty">Nenhum token oculto.</p>'}`;
+}
 function refreshWorkspace() {
   menu.hidden = true;
   closeQuickMaps();
+  closeQuickHidden();
+  closeWallPanel();
   renderMap();
   renderPlayers();
   renderInitiative();
@@ -314,6 +665,7 @@ function refreshWorkspace() {
 $("#open-maps").addEventListener("click", () => {
   const list = $("#quick-maps");
   if (!list.hidden) { closeQuickMaps(); return; }
+  closeQuickHidden();
   menu.hidden = true;
   list.innerHTML = `<div class="quick-maps-heading">MAPAS DA SESSÃO</div>${state.maps.map((map) => `<button type="button" class="quick-map-option" data-map-id="${map.id}" ${map.id === state.activeMapId ? 'aria-current="true"' : ""}>${svg("map")}<span>${escapeHtml(map.name)}</span>${map.id === state.activeMapId ? "<small>Atual</small>" : ""}</button>`).join("")}`;
   list.hidden = false;
@@ -330,13 +682,92 @@ $("#quick-maps").addEventListener("click", (event) => {
   } else closeQuickMaps();
   $("#open-maps").focus();
 });
+$("#open-hidden").addEventListener("click", () => {
+  const list = $("#quick-hidden");
+  if (!list.hidden) { closeQuickHidden(); return; }
+  closeQuickMaps();
+  menu.hidden = true;
+  renderQuickHidden();
+  list.hidden = false;
+  $("#open-hidden").setAttribute("aria-expanded", "true");
+  $("#open-hidden").classList.add("active");
+});
+$("#quick-hidden").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-player-id]");
+  if (!button) return;
+  const player = state.players.find((entry) => entry.id === button.dataset.playerId && entry.mapId === null && !state.initiative.some((item) => item.playerId === entry.id));
+  if (!player) { notify("Token oculto não encontrado."); return; }
+  const map = currentMap();
+  if (player.hiddenMapId === map.id) {
+    player.mapId = map.id;
+    delete player.hiddenMapId;
+  } else {
+    movePlayerToMap(player, map);
+  }
+  ensureInitiative(player);
+  renderMap();
+  renderPlayers();
+  renderInitiative();
+  renderOrganizer();
+  renderQuickHidden();
+  scheduleSave();
+  $("#open-hidden").focus();
+});
+$("#open-walls").addEventListener("click", () => {
+  if (!$("#wall-panel").hidden) { closeWallPanel(); return; }
+  closeQuickMaps();
+  closeQuickHidden();
+  menu.hidden = true;
+  const map = currentMap();
+  $("#wall-auto").checked = map.wallAuto !== false;
+  $("#wall-sensitivity").value = map.wallSensitivity ?? 50;
+  $("#wall-sensitivity").disabled = !$("#wall-auto").checked;
+  $("#wall-sensitivity-value").textContent = $("#wall-sensitivity").value;
+  $("#wall-panel").hidden = false;
+  $("#open-walls").setAttribute("aria-expanded", "true");
+  $("#open-walls").classList.add("active");
+  viewport.classList.add("editing-walls");
+  scheduleLighting();
+});
+$("#wall-auto").addEventListener("change", (event) => {
+  currentMap().wallAuto = event.target.checked;
+  $("#wall-sensitivity").disabled = !event.target.checked;
+  wallMaskCache = null;
+  scheduleLighting();
+  scheduleSave();
+});
+$("#wall-sensitivity").addEventListener("input", (event) => {
+  currentMap().wallSensitivity = event.target.valueAsNumber;
+  $("#wall-sensitivity-value").textContent = event.target.value;
+  wallMaskCache = null;
+  scheduleLighting();
+  scheduleSave();
+});
+for (const tool of ["add", "erase"]) {
+  $(`#wall-${tool}`).addEventListener("click", () => {
+    wallTool = tool;
+    $("#wall-add").setAttribute("aria-pressed", String(tool === "add"));
+    $("#wall-erase").setAttribute("aria-pressed", String(tool === "erase"));
+  });
+}
+$("#wall-done").addEventListener("click", () => { closeWallPanel(); $("#open-walls").focus(); });
 document.addEventListener("pointerdown", (event) => {
   if (!$("#quick-maps").hidden && !event.target.closest("#quick-maps, #open-maps")) closeQuickMaps();
+  if (!$("#quick-hidden").hidden && !event.target.closest("#quick-hidden, #open-hidden")) closeQuickHidden();
+  if (!$("#wall-panel").hidden && !event.target.closest("#wall-panel, #open-walls, #viewport")) closeWallPanel();
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !$("#quick-maps").hidden) {
     closeQuickMaps();
     $("#open-maps").focus();
+  }
+  if (event.key === "Escape" && !$("#quick-hidden").hidden) {
+    closeQuickHidden();
+    $("#open-hidden").focus();
+  }
+  if (event.key === "Escape" && !$("#wall-panel").hidden) {
+    closeWallPanel();
+    $("#open-walls").focus();
   }
 });
 $("#open-organizer").addEventListener("click", () => {
@@ -362,18 +793,34 @@ function validateImportedSession(data) {
     check(object(map) && validId(map.id) && !mapIds.has(map.id) && validName(map.name), "Mapa inválido ou duplicado.");
     check(validImage(map.image) && Number.isFinite(map.width) && map.width > 0 && Number.isFinite(map.height) && map.height > 0, "Imagem ou dimensões de mapa inválidas.");
     check(object(map.grid) && typeof map.grid.enabled === "boolean" && Number.isInteger(map.grid.size) && map.grid.size >= 10 && map.grid.size <= 500, "Configuração de grade inválida.");
+    check(map.isDark === undefined || typeof map.isDark === "boolean", "Configuração de escuridão inválida.");
+    check(map.wallAuto === undefined || typeof map.wallAuto === "boolean", "Detecção de paredes inválida.");
+    check(map.wallSensitivity === undefined || (Number.isInteger(map.wallSensitivity) && map.wallSensitivity >= 0 && map.wallSensitivity <= 100), "Sensibilidade de paredes inválida.");
+    check(map.wallEdits === undefined || Array.isArray(map.wallEdits), "Paredes inválidas.");
+    const wallEdits = (map.wallEdits || []).map((edit) => {
+      check(object(edit) && ["add", "erase"].includes(edit.mode) && Number.isFinite(edit.radius) && edit.radius > 0 && edit.radius <= Math.max(map.width, map.height) && Array.isArray(edit.points) && edit.points.length > 0, "Edição de parede inválida.");
+      const points = edit.points.map((point) => {
+        check(object(point) && Number.isFinite(point.x) && point.x >= 0 && point.x <= map.width && Number.isFinite(point.y) && point.y >= 0 && point.y <= map.height, "Posição de parede inválida.");
+        return { x: point.x, y: point.y };
+      });
+      return { mode: edit.mode, radius: edit.radius, points };
+    });
     mapIds.add(map.id);
     if (map.image) images.add(map.image);
-    return { id: map.id, name: map.name, image: map.image, width: map.width, height: map.height, grid: { enabled: map.grid.enabled, size: map.grid.size } };
+    return { id: map.id, name: map.name, image: map.image, width: map.width, height: map.height, grid: { enabled: map.grid.enabled, size: map.grid.size }, isDark: map.isDark === true, wallAuto: map.wallAuto !== false, wallSensitivity: map.wallSensitivity ?? 50, wallEdits };
   });
   check(mapIds.has(source.activeMapId), "Mapa atual não encontrado.");
   const players = source.players.map((player) => {
     check(object(player) && validId(player.id) && !playerIds.has(player.id) && validName(player.name) && validType(player.type), "Participante inválido ou duplicado.");
     check(validImage(player.image) && (player.mapId === null || mapIds.has(player.mapId)) && Number.isFinite(player.x) && Number.isFinite(player.y), "Imagem ou posição de participante inválida.");
+    check(player.hiddenMapId === undefined || (player.mapId === null && mapIds.has(player.hiddenMapId)), "Mapa de participante oculto inválido.");
+    check(player.isDead === undefined || typeof player.isDead === "boolean", "Estado de participante inválido.");
+    check(player.light === undefined || ["none", "torch", "flashlight"].includes(player.light), "Fonte de luz inválida.");
+    check(player.facing === undefined || (Number.isFinite(player.facing) && player.facing >= -Math.PI && player.facing <= Math.PI), "Direção de participante inválida.");
     check(Array.isArray(player.conditions) && player.conditions.every((condition) => CONDITIONS.some(([name]) => name === condition)) && new Set(player.conditions).size === player.conditions.length, "Condições de participante inválidas.");
     playerIds.add(player.id);
     if (player.image) images.add(player.image);
-    return { id: player.id, name: player.name, type: player.type, image: player.image, mapId: player.mapId, x: player.x, y: player.y, conditions: [...player.conditions] };
+    return { id: player.id, name: player.name, type: player.type, image: player.image, mapId: player.mapId, x: player.x, y: player.y, conditions: [...player.conditions], isDead: player.isDead === true, light: player.light || "none", facing: player.facing ?? -Math.PI / 2, ...(player.hiddenMapId !== undefined ? { hiddenMapId: player.hiddenMapId } : {}) };
   });
   const initiative = source.initiative.map((item) => {
     check(object(item) && validId(item.id) && !initiativeIds.has(item.id) && playerIds.has(item.playerId) && !initiativePlayers.has(item.playerId) && validType(item.type) && validName(item.name), "Iniciativa inválida ou duplicada.");
@@ -502,6 +949,7 @@ $("#map-list").addEventListener("click", (event) => {
     const destination = state.maps.find((entry) => entry.id !== map.id);
     if (!confirm(`Excluir o mapa "${map.name}"? Os participantes nele serão movidos para "${destination.name}". Esta ação não pode ser desfeita.`)) return;
     state.players.filter((player) => player.mapId === map.id).forEach((player) => movePlayerToMap(player, destination));
+    state.players.filter((player) => player.hiddenMapId === map.id).forEach((player) => { delete player.hiddenMapId; });
     state.maps = state.maps.filter((entry) => entry.id !== map.id);
     if (state.activeMapId === map.id) state.activeMapId = destination.id;
   } else {
@@ -534,6 +982,12 @@ function updateGrid() {
 $("#toggle-grid").addEventListener("click", () => {
   currentMap().grid.enabled = !currentMap().grid.enabled;
   updateGrid();
+});
+$("#toggle-darkness").addEventListener("click", () => {
+  currentMap().isDark = !currentMap().isDark;
+  renderMap();
+  renderPlayers();
+  scheduleSave();
 });
 $("#grid-enabled").addEventListener("change", (event) => {
   currentMap().grid.enabled = event.target.checked;
@@ -590,7 +1044,12 @@ $("#map-file").addEventListener("change", async (event) => {
     map.image = image.src;
     map.width = 1600;
     map.height = 1600 * image.height / image.width;
-    session.players.filter((player) => player.mapId === map.id).forEach((player) => { player.x = player.x / oldWidth * map.width; player.y = player.y / oldHeight * map.height; });
+    session.players.filter((player) => player.mapId === map.id || player.hiddenMapId === map.id).forEach((player) => { player.x = player.x / oldWidth * map.width; player.y = player.y / oldHeight * map.height; });
+    (map.wallEdits || []).forEach((edit) => {
+      edit.radius = Math.min(Math.max(map.width, map.height), edit.radius * map.width / oldWidth);
+      edit.points.forEach((point) => { point.x = point.x / oldWidth * map.width; point.y = point.y / oldHeight * map.height; });
+    });
+    wallMaskCache = null;
     if (state === session && state.activeMapId === map.id) {
       renderMap();
       renderPlayers();
@@ -636,6 +1095,19 @@ function openParticipantDialog(id = null) {
 }
 $("#add-player").addEventListener("click", () => openParticipantDialog());
 $("#help-button").addEventListener("click", () => $("#help-dialog").showModal());
+$("#settings-button").addEventListener("click", () => $("#settings-dialog").showModal());
+$("#theme-colors").addEventListener("click", (event) => {
+  const button = event.target.closest(".theme-color");
+  if (!button) return;
+  const themeName = applyTheme(button.dataset.theme);
+  try {
+    localStorage.setItem(THEME_KEY, themeName);
+  } catch {
+    notify("Não foi possível salvar a preferência de cor.");
+    return;
+  }
+  notify("Cor secundária atualizada.");
+});
 $("#add-initiative").addEventListener("click", () => openParticipantDialog());
 document.querySelectorAll(".close-dialog").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
 function updateParticipantType() {
@@ -815,9 +1287,28 @@ $("#initiative-list").addEventListener("keydown", (event) => {
 
 viewport.addEventListener("wheel", (event) => { event.preventDefault(); zoomAt(Math.exp(-event.deltaY * 0.0015), event.clientX, event.clientY); }, { passive: false });
 let pointerAction = null;
+function wallPoint(event) {
+  const rect = viewport.getBoundingClientRect();
+  const map = currentMap();
+  return {
+    x: Math.max(0, Math.min(map.width, (event.clientX - rect.left - view.x) / view.scale)),
+    y: Math.max(0, Math.min(map.height, (event.clientY - rect.top - view.y) / view.scale))
+  };
+}
 viewport.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
   menu.hidden = true;
+  if (!$("#wall-panel").hidden) {
+    const map = currentMap();
+    wallStroke = { mode: wallTool, radius: Math.min(Math.max(map.width, map.height), Math.max(3, map.grid.size * 0.15)), points: [wallPoint(event)] };
+    if (!map.wallEdits) map.wallEdits = [];
+    map.wallEdits.push(wallStroke);
+    wallMaskCache = null;
+    pointerAction = { type: "walls" };
+    viewport.setPointerCapture(event.pointerId);
+    scheduleLighting();
+    return;
+  }
   const token = event.target.closest(".token");
   if (token) {
     const player = state.players.find((entry) => entry.id === token.dataset.id);
@@ -830,6 +1321,16 @@ viewport.addEventListener("pointerdown", (event) => {
 });
 viewport.addEventListener("pointermove", (event) => {
   if (!pointerAction) return;
+  if (pointerAction.type === "walls") {
+    const point = wallPoint(event);
+    const last = wallStroke.points[wallStroke.points.length - 1];
+    if (Math.hypot(point.x - last.x, point.y - last.y) >= wallStroke.radius / 3) {
+      wallStroke.points.push(point);
+      wallMaskCache = null;
+      scheduleLighting();
+    }
+    return;
+  }
   const dx = event.clientX - pointerAction.startX;
   const dy = event.clientY - pointerAction.startY;
   if (pointerAction.type === "pan") {
@@ -839,16 +1340,23 @@ viewport.addEventListener("pointermove", (event) => {
   } else {
     const player = state.players.find((entry) => entry.id === pointerAction.id);
     if (!player) return;
+    const oldX = player.x;
+    const oldY = player.y;
     player.x = Math.max(0, Math.min(currentMap().width, pointerAction.x + dx / view.scale));
     player.y = Math.max(0, Math.min(currentMap().height, pointerAction.y + dy / view.scale));
     pointerAction.moved ||= Math.abs(dx) + Math.abs(dy) > 2;
+    if (pointerAction.moved && (player.x !== oldX || player.y !== oldY)) player.facing = Math.atan2(player.y - oldY, player.x - oldX);
     const token = document.querySelector(`.token[data-id="${player.id}"]`);
     token.style.left = `${player.x}px`;
     token.style.top = `${player.y}px`;
+    scheduleLighting();
   }
 });
 function finishPointer(event) {
-  if (pointerAction?.type === "token" && pointerAction.moved) scheduleSave();
+  if (pointerAction?.type === "walls") {
+    wallStroke = null;
+    scheduleSave();
+  } else if (pointerAction?.type === "token" && pointerAction.moved) scheduleSave();
   else if (pointerAction?.type === "token" && event.type === "pointerup") {
     const player = state.players.find((entry) => entry.id === pointerAction.id);
     if (player) showMenu(player, event.clientX, event.clientY);
@@ -874,9 +1382,16 @@ viewport.addEventListener("keydown", (event) => {
   if (player) showMenu(player, rect.right, rect.top);
 });
 menu.addEventListener("change", (event) => {
-  if (event.target.type !== "checkbox") return;
   const player = state.players.find((entry) => entry.id === menu.dataset.id);
   if (!player) return;
+  if (event.target.classList.contains("menu-light")) {
+    if (!["none", "torch", "flashlight"].includes(event.target.value)) return;
+    player.light = event.target.value;
+    renderPlayers();
+    scheduleSave();
+    return;
+  }
+  if (event.target.type !== "checkbox") return;
   if (event.target.checked) player.conditions.push(event.target.value);
   else player.conditions = player.conditions.filter((name) => name !== event.target.value);
   renderPlayers();
@@ -895,6 +1410,14 @@ menu.addEventListener("click", (event) => {
     menu.hidden = true;
     hideParticipant(player);
     notify(`${player.name} foi ocultado do mapa e da iniciativa.`);
+    return;
+  }
+  const deadButton = event.target.closest(".menu-dead");
+  if (deadButton) {
+    player.isDead = !player.isDead;
+    deadButton.setAttribute("aria-pressed", String(player.isDead));
+    renderPlayers();
+    scheduleSave();
     return;
   }
   if (!event.target.closest(".menu-delete") || !confirm(`Excluir "${player.name}" da sessão e da iniciativa? Esta ação não pode ser desfeita.`)) return;
@@ -986,4 +1509,5 @@ async function init() {
   viewportSize = { width: rect.width, height: rect.height };
   if (migrated) scheduleSave();
 }
+loadTheme();
 init();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#111312">
+  <meta name="theme-color" content="#0b0d10">
   <title>Entre Mundos — Mesa virtual</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
@@ -11,10 +11,13 @@
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></symbol>
+    <symbol id="i-wall" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 10h18M3 15h18M9 5v5M16 10v5M9 15v4"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 16-5-5L5 21"/></symbol>
     <symbol id="i-map" viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+    <symbol id="i-hidden" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.8 5.2A11 11 0 0 1 12 5c5.5 0 9 5 10 7a13.6 13.6 0 0 1-3.1 3.8M6.3 6.3A13.8 13.8 0 0 0 2 12c1 2 4.5 7 10 7a10 10 0 0 0 4.3-1"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
     <symbol id="i-crosshair" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
@@ -24,13 +27,14 @@
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4"/></symbol>
     <symbol id="i-skull" viewBox="0 0 24 24"><path d="M7 17a8 8 0 1 1 10 0v3H7zM9 20v2M15 20v2"/><path d="M8 13h.01M16 13h.01M11 17h2"/></symbol>
     <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 12V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7c0 4-2 7-6 7h-3c-2 0-3-1-4-3l-3-5a1.7 1.7 0 0 1 3-2z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-3M12 14V3M20 21v-9M20 8V3"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="20" cy="10" r="2"/></symbol>
   </svg>
 
   <header class="topbar">
     <div class="brand"><div class="brand-mark"><span>✦</span></div><div><strong>ENTRE MUNDOS</strong><small>MESA VIRTUAL</small></div></div>
     <div class="top-separator"></div>
     <button class="session-switcher" id="open-organizer" title="Organizar sessões e mapas"><span class="live-dot"></span><span id="session-name">Sessão 1</span><span class="switcher-arrow">⌄</span></button>
-    <div class="top-right"><span class="save-status" id="save-status"><span class="live-dot"></span> Salvo neste dispositivo</span><button class="presentation-button" id="fullscreen-button" title="Apresentar em tela cheia"><svg><use href="#i-expand"></use></svg><span>Apresentar</span></button><button class="icon-button help-button" id="help-button" title="Como usar" aria-label="Como usar">?</button></div>
+    <div class="top-right"><span class="save-status" id="save-status"><span class="live-dot"></span> Salvo neste dispositivo</span><button class="presentation-button" id="fullscreen-button" title="Apresentar em tela cheia"><svg><use href="#i-expand"></use></svg><span>Apresentar</span></button><button class="icon-button" id="settings-button" title="Configurações" aria-label="Configurações"><svg><use href="#i-settings"></use></svg></button><button class="icon-button help-button" id="help-button" title="Como usar" aria-label="Como usar">?</button></div>
   </header>
 
   <main class="app">
@@ -43,7 +47,7 @@
 
     <section class="map-area" id="map-area" aria-label="Área do mapa">
       <div class="map-viewport" id="viewport" tabindex="0" aria-label="Mapa. Arraste o fundo para mover e use a roda do mouse para ampliar.">
-        <div class="world" id="world"><div class="world-background" id="world-background"></div><div class="world-grid" id="world-grid"></div><div class="tokens-layer" id="tokens-layer"></div></div>
+        <div class="world" id="world"><div class="world-background" id="world-background"></div><div class="world-grid" id="world-grid"></div><canvas class="world-darkness" id="world-darkness" aria-hidden="true" hidden></canvas><div class="tokens-layer" id="tokens-layer"></div><canvas class="world-walls" id="world-walls" aria-hidden="true" hidden></canvas></div>
       </div>
 
       <div class="map-topline"><div><div class="eyebrow"><span class="accent-line"></span> ÁREA DE JOGO</div><div class="map-title" id="map-title"></div></div><div class="map-badge"><span></span> MESA DO MESTRE</div></div>
@@ -62,11 +66,25 @@
         <button class="rail-button" id="open-maps" title="Mapas da sessão" aria-label="Mapas da sessão" aria-expanded="false" aria-controls="quick-maps"><svg><use href="#i-map"></use></svg></button>
         <button class="rail-button active" id="map-upload" title="Adicionar ou trocar mapa" aria-label="Adicionar ou trocar mapa"><svg><use href="#i-image"></use></svg></button>
         <button class="rail-button" id="add-player" title="Adicionar participante" aria-label="Adicionar participante"><svg><use href="#i-plus"></use></svg></button>
+        <button class="rail-button" id="open-hidden" title="Tokens ocultos" aria-label="Tokens ocultos" aria-expanded="false" aria-controls="quick-hidden"><svg><use href="#i-hidden"></use></svg></button>
         <button class="rail-button" id="toggle-grid" title="Mostrar ou ocultar grade" aria-label="Mostrar ou ocultar grade" aria-pressed="false"><svg><use href="#i-grid"></use></svg></button>
+        <button class="rail-button" id="toggle-darkness" title="Ativar ou desativar escuridão" aria-label="Ativar ou desativar escuridão" aria-pressed="false"><svg><use href="#i-moon"></use></svg></button>
+        <button class="rail-button" id="open-walls" title="Configurar paredes de luz" aria-label="Configurar paredes de luz" aria-expanded="false" aria-controls="wall-panel"><svg><use href="#i-wall"></use></svg></button>
         <div class="rail-rule"></div>
         <button class="rail-button" id="fit-map" title="Enquadrar mapa" aria-label="Enquadrar mapa"><svg><use href="#i-expand"></use></svg></button>
       </aside>
       <div class="quick-maps" id="quick-maps" aria-label="Mapas da sessão" hidden></div>
+      <div class="quick-maps" id="quick-hidden" aria-label="Tokens ocultos da sessão" hidden></div>
+      <div class="quick-maps wall-panel" id="wall-panel" aria-label="Configuração de paredes de luz" hidden>
+        <div class="quick-maps-heading">PAREDES DE LUZ</div>
+        <label class="wall-detection"><input type="checkbox" id="wall-auto"> Detectar automaticamente</label>
+        <label class="wall-sensitivity" for="wall-sensitivity">Sensibilidade <output id="wall-sensitivity-value"></output></label>
+        <input type="range" id="wall-sensitivity" min="0" max="100" step="1">
+        <div class="wall-tools"><button type="button" class="secondary-button" id="wall-add" aria-pressed="true">Adicionar</button><button type="button" class="secondary-button" id="wall-erase" aria-pressed="false">Apagar</button></div>
+        <p class="form-note">Arraste no mapa para corrigir as paredes em vermelho.</p>
+        <p class="form-note" id="wall-status" role="status"></p>
+        <button type="button" class="secondary-button wall-done" id="wall-done">Concluir</button>
+      </div>
 
       <div class="map-bottom"><div class="map-tip"><svg><use href="#i-hand"></use></svg><span>Arraste para navegar <b>·</b> Role para aproximar</span></div><div class="zoom-controls"><button id="zoom-out" title="Afastar" aria-label="Afastar"><svg><use href="#i-minus"></use></svg></button><span id="zoom-label">100%</span><button id="zoom-in" title="Aproximar" aria-label="Aproximar"><svg><use href="#i-plus"></use></svg></button><div class="zoom-rule"></div><button id="zoom-fit" title="Enquadrar mapa" aria-label="Enquadrar mapa"><svg><use href="#i-crosshair"></use></svg></button></div></div>
       <button class="exit-presentation" id="exit-fullscreen" title="Sair da tela cheia"><svg><use href="#i-close"></use></svg> Sair da apresentação</button>
@@ -135,6 +153,21 @@
     <div class="dialog-header"><div><div class="eyebrow"><span class="accent-line"></span> GUIA RÁPIDO</div><h2>À vontade, mestre<span>.</span></h2></div><button type="button" class="icon-button close-dialog" aria-label="Fechar"><svg><use href="#i-close"></use></svg></button></div>
     <div class="help-list"><div><strong>01</strong><p><b>Organize a sessão</b><br>Clique no nome da sessão para gerenciar mapas e importar ou exportar uma sessão em JSON.</p></div><div><strong>02</strong><p><b>Posicione os personagens</b><br>Cadastre ou reutilize participantes em Adicionar. Clique em um token para editar, ocultar ou gerenciar condições.</p></div><div><strong>03</strong><p><b>Controle o encontro</b><br>Clique em um participante para marcar seu turno ou arraste para reordenar. Use a seta para avançar.</p></div><div><strong>04</strong><p><b>Explore e apresente</b><br>Arraste o fundo para navegar, use a roda do mouse para ampliar e ative a grade pela barra lateral. Use Apresentar para abrir a tela cheia.</p></div></div>
     <p class="form-note">Sua mesa é salva neste navegador e dispositivo. Limpar os dados do navegador também apagará a mesa.</p>
+  </dialog>
+
+  <dialog id="settings-dialog" class="settings-dialog">
+    <div class="dialog-header"><div><div class="eyebrow"><span class="accent-line"></span> PREFERÊNCIAS</div><h2>Configurações<span>.</span></h2></div><button type="button" class="icon-button close-dialog" aria-label="Fechar"><svg><use href="#i-close"></use></svg></button></div>
+    <div class="settings-section">
+      <div class="settings-heading"><span class="field-label">COR SECUNDÁRIA</span><span class="settings-description">Escolha a cor usada em destaques e controles.</span></div>
+      <div class="theme-colors" id="theme-colors" role="radiogroup" aria-label="Cor secundária do tema">
+        <button type="button" class="theme-color" data-theme="blue" style="--theme-color:#78a9ff" role="radio" aria-label="Azul" aria-checked="true"><span></span><small>Azul</small></button>
+        <button type="button" class="theme-color" data-theme="violet" style="--theme-color:#b59cff" role="radio" aria-label="Violeta" aria-checked="false"><span></span><small>Violeta</small></button>
+        <button type="button" class="theme-color" data-theme="green" style="--theme-color:#78c59c" role="radio" aria-label="Verde" aria-checked="false"><span></span><small>Verde</small></button>
+        <button type="button" class="theme-color" data-theme="amber" style="--theme-color:#e7b86d" role="radio" aria-label="Âmbar" aria-checked="false"><span></span><small>Âmbar</small></button>
+        <button type="button" class="theme-color" data-theme="rose" style="--theme-color:#e79aad" role="radio" aria-label="Rosé" aria-checked="false"><span></span><small>Rosé</small></button>
+        <button type="button" class="theme-color" data-theme="cyan" style="--theme-color:#70d0d6" role="radio" aria-label="Ciano" aria-checked="false"><span></span><small>Ciano</small></button>
+      </div>
+    </div>
   </dialog>
 </body>
 </html>

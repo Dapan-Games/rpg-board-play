@@ -144,4 +144,7 @@ input::placeholder{color:#7f8a99}
 .wall-done{width:100%}
 .tool-rail{max-height:calc(100% - 52px);overflow-y:auto;scrollbar-width:thin}
 .tool-rail .rail-button,.tool-rail .rail-rule,.tool-rail .rail-label{flex-shrink:0}
+.grid-coordinates{position:absolute;inset:0;z-index:5;pointer-events:none}
+.grid-coordinates[hidden]{display:none}
+.grid-coordinate{position:absolute;min-width:18px;padding:2px 3px;border-radius:3px;background:#10141ae8;color:#edf1f7;font-size:11px;font-weight:700;line-height:14px;text-align:center;white-space:nowrap;transform:translate(-50%,-50%) scale(var(--coordinate-scale));transform-origin:center}
 @media(max-width:440px){.theme-colors{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-description{display:none}}

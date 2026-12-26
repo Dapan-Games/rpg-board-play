@@ -47,6 +47,7 @@ const THEMES = {
 };
 const viewport = $("#viewport");
 const world = $("#world");
+const gridCoordinates = $("#grid-coordinates");
 const menu = $("#context-menu");
 const darknessCanvas = $("#world-darkness");
 const wallsCanvas = $("#world-walls");
@@ -56,6 +57,7 @@ let wallMaskCache = null;
 const visibilityCache = new WeakMap();
 let wallTool = "add";
 let wallStroke = null;
+let coordinateFrame = null;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -151,6 +153,79 @@ function readImage(file) {
 function applyView() {
   world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
   $("#zoom-label").textContent = `${Math.round(view.scale * 100)}%`;
+  scheduleCoordinates();
+}
+function columnName(index) {
+  let name = "";
+  for (let value = index + 1; value > 0; value = Math.floor((value - 1) / 26)) {
+    name = String.fromCharCode(65 + (value - 1) % 26) + name;
+  }
+  return name;
+}
+function scheduleCoordinates() {
+  if (!currentMap().grid.enabled) {
+    gridCoordinates.hidden = true;
+    gridCoordinates.replaceChildren();
+    if (coordinateFrame !== null) cancelAnimationFrame(coordinateFrame);
+    coordinateFrame = null;
+    return;
+  }
+  gridCoordinates.hidden = false;
+  if (coordinateFrame !== null) return;
+  coordinateFrame = requestAnimationFrame(() => {
+    coordinateFrame = null;
+    renderCoordinates();
+  });
+}
+function renderCoordinates() {
+  const map = currentMap();
+  const rect = viewport.getBoundingClientRect();
+  const size = map.grid.size;
+  const gap = 12 / view.scale;
+  const columnSpacing = Math.max(24, columnName(Math.ceil(map.width / size) - 1).length * 11 + 10);
+  const fragment = document.createDocumentFragment();
+  gridCoordinates.style.setProperty("--coordinate-scale", 1 / view.scale);
+  const addLabel = (text, x, y) => {
+    const label = document.createElement("span");
+    label.className = "grid-coordinate";
+    label.textContent = text;
+    label.style.left = `${x}px`;
+    label.style.top = `${y}px`;
+    fragment.append(label);
+  };
+  const forVisibleCoordinates = (offset, viewportSize, length, spacing, callback) => {
+    const step = Math.max(1, Math.ceil(spacing / (size * view.scale)));
+    const first = Math.max(0, Math.floor(-offset / view.scale / size));
+    const last = Math.min(Math.ceil(length / size) - 1, Math.floor((viewportSize - offset) / view.scale / size));
+    const start = Math.ceil(first / step) * step;
+    const count = Math.min(2000, Math.max(0, Math.floor((last - start) / step) + 1));
+    if (!Number.isFinite(count)) return;
+    let previousCenter = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const index = start + i * step;
+      const center = (index * size + Math.min((index + 1) * size, length)) / 2;
+      if ((center - previousCenter) * view.scale < spacing) continue;
+      callback(index, center);
+      previousCenter = center;
+    }
+  };
+  const top = view.y - 12;
+  const bottom = view.y + map.height * view.scale + 12;
+  if ((top >= -12 && top <= rect.height + 12) || (bottom >= -12 && bottom <= rect.height + 12)) {
+    forVisibleCoordinates(view.x, rect.width, map.width, columnSpacing, (index, x) => {
+      if (top >= -12 && top <= rect.height + 12) addLabel(columnName(index), x, -gap);
+      if (bottom >= -12 && bottom <= rect.height + 12) addLabel(columnName(index), x, map.height + gap);
+    });
+  }
+  const left = view.x - 12;
+  const right = view.x + map.width * view.scale + 12;
+  if ((left >= -12 && left <= rect.width + 12) || (right >= -12 && right <= rect.width + 12)) {
+    forVisibleCoordinates(view.y, rect.height, map.height, 24, (index, y) => {
+      if (left >= -12 && left <= rect.width + 12) addLabel(String(index + 1), -gap, y);
+      if (right >= -12 && right <= rect.width + 12) addLabel(String(index + 1), map.width + gap, y);
+    });
+  }
+  gridCoordinates.replaceChildren(fragment);
 }
 function fitMap() {
   const rect = viewport.getBoundingClientRect();
@@ -467,6 +542,7 @@ function renderMap() {
   $("#map-title").textContent = map.name;
   $("#session-name").textContent = state.name;
   $("#empty-state").hidden = Boolean(map.image || state.players.some((player) => player.mapId === map.id));
+  scheduleCoordinates();
   scheduleLighting();
 }
 function renderPlayers() {
@@ -1444,7 +1520,7 @@ window.addEventListener("resize", () => {
     view.x += (rect.width - viewportSize.width) / 2;
     view.y += (rect.height - viewportSize.height) / 2;
     applyView();
-  }
+  } else scheduleCoordinates();
   viewportSize = { width: rect.width, height: rect.height };
 });
 
